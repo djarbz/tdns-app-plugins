@@ -1,0 +1,72 @@
+name: 'Build Technitium Plugin'
+description: 'Extracts upstream DLLs, sets up .NET, builds the plugin, and stages artifacts'
+
+inputs:
+  project:
+    description: 'The name of the project folder to build'
+    required: true
+  version:
+    description: 'The version string to apply to the build'
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Get Technitium Upstream Digest
+      id: get-digest
+      shell: bash
+      run: |
+        IMAGE_ID=$(docker buildx imagetools inspect technitium/dns-server:latest | grep "^Digest:" | awk '{print $2}')
+        echo "Found remote digest: $IMAGE_ID"
+        echo "digest=$IMAGE_ID" >> $GITHUB_OUTPUT
+
+    - name: Cache Technitium DLLs
+      id: cache-dlls
+      uses: actions/cache@v6
+      with:
+        path: lib/
+        key: technitium-dlls-${{ steps.get-digest.outputs.digest }}
+
+    - name: Extract DLLs from Docker
+      if: steps.cache-dlls.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        echo "Cache miss! Pulling image and extracting DLLs..."
+        mkdir -p lib
+        docker pull technitium/dns-server:latest
+        docker create --name tdns technitium/dns-server:latest
+        docker cp tdns:/opt/technitium/dns/TechnitiumLibrary.Net.dll lib/
+        docker cp tdns:/opt/technitium/dns/TechnitiumLibrary.dll lib/
+        docker cp tdns:/opt/technitium/dns/DnsServerCore.ApplicationCommon.dll lib/
+        docker rm tdns
+
+    - name: Setup .NET 10
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Compile Plugin
+      shell: bash
+      run: dotnet build ${{ inputs.project }}/${{ inputs.project }}.csproj -c Release -p:Version="${{ inputs.version }}"
+
+    - name: Generate Artifact Files
+      shell: bash
+      run: |
+        mkdir -p staging
+        cp ${{ inputs.project }}/bin/Release/${{ inputs.project }}.dll staging/
+        cp ${{ inputs.project }}/bin/Release/${{ inputs.project }}.pdb staging/
+        cp ${{ inputs.project }}/bin/Release/${{ inputs.project }}.deps.json staging/
+        cp ${{ inputs.project }}/dnsApp.config staging/
+
+        DESC=$(grep "<Description>" ${{ inputs.project }}/${{ inputs.project }}.csproj | sed -e 's/^[[:space:]]*<Description>//' -e 's/<\/Description>.*//')
+
+        cat <<EOF > staging/manifest.json
+        {
+          "id": "${{ inputs.project }}",
+          "name": "${{ inputs.project }}",
+          "description": "${DESC}",
+          "version": "${{ inputs.version }}",
+          "author": "${{ github.repository_owner }}",
+          "website": "https://github.com/${{ github.repository }}"
+        }
+        EOF

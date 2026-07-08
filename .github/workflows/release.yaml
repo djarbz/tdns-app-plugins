@@ -1,0 +1,57 @@
+name: Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release Version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Cut Release & Publish
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Configure Git User
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+
+    - name: Sync & Merge to Release Branch
+      run: |
+        git fetch origin release || echo "No remote release branch found."
+        git checkout -B release origin/release || git checkout -b release
+        git merge origin/main --no-ff -m "chore: Merge main into release for v${{ github.event.inputs.version }}"
+        git push -u origin release
+
+    # --- CALL THE COMPOSITE ACTION ---
+    - name: Build and Stage Plugin
+      uses: ./.github/actions/build-plugin
+      with:
+        project: 'DnsMacRecordsApp'
+        version: ${{ github.event.inputs.version }}
+
+    - name: Zip Artifact
+      run: |
+        cd staging
+        zip -r ../DnsMacRecordsApp-v${{ github.event.inputs.version }}.zip *
+
+    - name: Publish GitHub Release
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        gh release create DnsMacRecordsApp-v${{ github.event.inputs.version }} \
+          DnsMacRecordsApp-v${{ github.event.inputs.version }}.zip \
+          --title "DnsMacRecordsApp v${{ github.event.inputs.version }}" \
+          --generate-notes \
+          --target release

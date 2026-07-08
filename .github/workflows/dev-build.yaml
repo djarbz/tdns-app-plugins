@@ -1,0 +1,37 @@
+name: Dev Build
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Determine Version
+      id: vars
+      run: |
+        LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.1.0")
+        BASE_VERSION=${LATEST_TAG#v}
+        BUILD_NUM=$(date -u +'%y%m%d%H%M')
+        FULL_VERSION="${BASE_VERSION}-b${BUILD_NUM}"
+        echo "version=$FULL_VERSION" >> $GITHUB_OUTPUT
+
+    # --- CALL THE COMPOSITE ACTION ---
+    - name: Build and Stage Plugin
+      uses: ./.github/actions/build-plugin
+      with:
+        project: 'DnsMacRecordsApp'
+        version: ${{ steps.vars.outputs.version }}
+
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: DnsMacRecordsApp-${{ steps.vars.outputs.version }}
+        path: staging/
