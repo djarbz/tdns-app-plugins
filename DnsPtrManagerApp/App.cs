@@ -273,7 +273,8 @@ namespace DnsPtrManagerApp
             else
             {
                 var nibbles = GetIpv6Nibbles(bytes);
-                return string.Join(".", nibbles.Reverse()) + ".ip6.arpa";
+                nibbles.Reverse(); // Reverses the List<char> in-place natively
+                return string.Join(".", nibbles) + ".ip6.arpa";
             }
         }
 
