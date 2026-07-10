@@ -20,8 +20,8 @@ An enterprise-grade backup scheduler plugin for Technitium DNS Server. This appl
 | `api_token` | String | `"GENERATE_TOKEN..."` | Token with Settings: Delete global permission map. |
 | `api_url` | String | `"http://localhost:5380"` | Internal loopback address of the instance web service engine. |
 | `cron_schedule` | String | `"0 * * * *"` | Standard 5-field cron statement definition string. |
-| `backup_directory` | String | `"/var/backups"` | Absolute file destination path on the hosting node layout. |
-| `backup_on_start` | Bool | `true` | Immediately execute a background capture on application boot. |
-| `backup_on_shutdown`| Bool | `true` | Intercept service closure states to write a final archive right before exiting. |
-| `healthchecks_ping_url`| String| `""` | Provide a ping URL (e.g., `https://hc-ping.com/YOUR-UUID`) to alert on failures. |
+| `backup_directory` | String | `"/etc/dns/backups"` | Absolute file destination path on the hosting node layout. |
+| `backup_on_start` | Bool | `false` | Immediately execute a background capture on application boot. |
+| `backup_on_shutdown` | Bool | `true` | Intercept service closure states to write a final archive right before exiting. |
+| `healthchecks_ping_url` | String | `""` | Provide a ping URL (e.g., `https://hc-ping.com/YOUR-UUID`) to alert on failures. |
 | `log_level` | String | `"INFO"` | Severity filtering scope: `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR`. |

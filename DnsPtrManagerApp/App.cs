@@ -25,7 +25,10 @@ namespace DnsPtrManagerApp
         private readonly object _syncLock = new();
 
         public string? Description => "Automates the full lifecycle of reverse DNS (PTR) records, including orphan pruning, zone creation, and structural migration.";
+
+#pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
+#pragma warning restore CA1822
 
         public App()
         {
@@ -124,7 +127,7 @@ namespace DnsPtrManagerApp
             var forwardZones = allPrimaryZones.Where(z => !z.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase) && !_config.ExcludedZones.Contains(z.ToLower())).ToList();
             var reverseZones = allPrimaryZones.Where(z => z.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase) && !_config.ExcludedZones.Contains(z.ToLower())).ToList();
 
-            // Hashset for Orphan Tracking: "NormalizedIP|normalized.fqdn."
+            // Hash-set for Orphan Tracking: "NormalizedIP|normalized.fqdn."
             var validForwardMappings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // --- PHASE 2 & 3: Forward Sync and Root Zone Cleanup ---
@@ -228,7 +231,7 @@ namespace DnsPtrManagerApp
 
                 if (existingPtr != null)
                 {
-                    if (existingPtr.Value != null && existingPtr.Value.Equals(targetFqdn, StringComparison.OrdinalIgnoreCase))
+                    if (existingPtr.Value?.Equals(targetFqdn, StringComparison.OrdinalIgnoreCase) is true)
                     {
                         return; // Exists and matches perfectly
                     }
@@ -252,33 +255,33 @@ namespace DnsPtrManagerApp
             {
                 int takeOctets = _config.Ipv4SubnetMaskBlock / 8;
                 var zoneOctets = bytes.Take(takeOctets).Reverse().Select(b => b.ToString());
-                return string.Join(".", zoneOctets) + ".in-addr.arpa";
+                return string.Join('.', zoneOctets) + ".in-addr.arpa";
             }
             else
             {
                 var nibbles = GetIpv6Nibbles(bytes);
                 int takeNibbles = _config.Ipv6PrefixBlock / 4;
                 var zoneNibbles = nibbles.Take(takeNibbles).Reverse();
-                return string.Join(".", zoneNibbles) + ".ip6.arpa";
+                return string.Join('.', zoneNibbles) + ".ip6.arpa";
             }
         }
 
-        private string GetReverseDomainName(IPAddress ipAddress)
+        private static string GetReverseDomainName(IPAddress ipAddress)
         {
             var bytes = ipAddress.GetAddressBytes();
             if (ipAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
             {
-                return string.Join(".", bytes.Reverse().Select(b => b.ToString())) + ".in-addr.arpa";
+                return string.Join('.', bytes.Reverse().Select(b => b.ToString())) + ".in-addr.arpa";
             }
             else
             {
                 var nibbles = GetIpv6Nibbles(bytes);
                 nibbles.Reverse(); // Reverses the List<char> in-place natively
-                return string.Join(".", nibbles) + ".ip6.arpa";
+                return string.Join('.', nibbles) + ".ip6.arpa";
             }
         }
 
-        private bool TryParseReverseName(string name, out IPAddress? ipAddress)
+        private static bool TryParseReverseName(string name, out IPAddress? ipAddress)
         {
             ipAddress = null;
             try
@@ -289,7 +292,7 @@ namespace DnsPtrManagerApp
                     if (parts.Length == 4)
                     {
                         Array.Reverse(parts);
-                        return IPAddress.TryParse(string.Join(".", parts), out ipAddress);
+                        return IPAddress.TryParse(string.Join('.', parts), out ipAddress);
                     }
                 }
                 else if (name.EndsWith(".ip6.arpa", StringComparison.OrdinalIgnoreCase))
@@ -301,9 +304,9 @@ namespace DnsPtrManagerApp
                         var groups = new List<string>();
                         for (int i = 0; i < 32; i += 4)
                         {
-                            groups.Add(string.Join("", parts.Skip(i).Take(4)));
+                            groups.Add(string.Concat(parts.Skip(i).Take(4)));
                         }
-                        return IPAddress.TryParse(string.Join(":", groups), out ipAddress);
+                        return IPAddress.TryParse(string.Join(':', groups), out ipAddress);
                     }
                 }
             }
@@ -311,7 +314,7 @@ namespace DnsPtrManagerApp
             return false;
         }
 
-        private List<char> GetIpv6Nibbles(byte[] bytes)
+        private static List<char> GetIpv6Nibbles(byte[] bytes)
         {
             var nibbles = new List<char>();
             foreach (var b in bytes)
@@ -348,7 +351,7 @@ namespace DnsPtrManagerApp
         [JsonPropertyName("overwrite_mismatched_ptr")] public bool OverwriteMismatchedPtr { get; set; } = true;
         [JsonPropertyName("ipv4_subnet_mask_block")] public int Ipv4SubnetMaskBlock { get; set; } = 24;
         [JsonPropertyName("ipv6_prefix_block")] public int Ipv6PrefixBlock { get; set; } = 64;
-        [JsonPropertyName("excluded_zones")] public List<string> ExcludedZones { get; set; } = new List<string> { "127.in-addr.arpa", "localhost" };
+        [JsonPropertyName("excluded_zones")] public List<string> ExcludedZones { get; set; } = ["127.in-addr.arpa", "localhost"];
         [JsonPropertyName("log_level")] public string LogLevelString { get; set; } = "INFO";
     }
 

@@ -26,12 +26,13 @@ namespace DnsMacRecordsApp
         ERROR = 4
     }
 
-    public sealed class App : IDnsApplication, IDnsAppRecordRequestHandler, IDisposable
+    public sealed partial class App : IDnsApplication, IDnsAppRecordRequestHandler, IDisposable
     {
         private IDnsServer? _dnsServer;
         private MacTrackerConfig _config = new();
         private HttpClient? _httpClient;
-        private Dictionary<string, string> _ouiDatabase = new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Dictionary<string, string> _ouiDatabase = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly Timer _syncTimer;
         private bool _disposed;
@@ -40,11 +41,17 @@ namespace DnsMacRecordsApp
         private string? _apiUsername;
 
         // In-Memory Cache for the Dynamic App Record Interceptor
-        private IReadOnlyList<DhcpLeaseItem> _leases = new List<DhcpLeaseItem>();
-        private IReadOnlyDictionary<string, string> _scopeNetworkToName = new Dictionary<string, string>();
+        private List<DhcpLeaseItem> _leases = [];
+        private Dictionary<string, string> _scopeNetworkToName = [];
 
         public string? Description => "Automated background sync mapping DHCP MAC addresses to DNS zones, with dynamic APP record lookup support.";
+
+#pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
+#pragma warning restore CA1822
+
+        [GeneratedRegex(@"MAC:\s*([0-9A-Fa-f:-]+)")]
+        private static partial Regex MacCommentRegex();
 
         public App()
         {
@@ -158,8 +165,10 @@ namespace DnsMacRecordsApp
                 {
                     var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var scope in scopesData.Response.Scopes)
+                    {
                         if (!string.IsNullOrEmpty(scope.NetworkAddress) && !string.IsNullOrEmpty(scope.Name))
                             map[scope.NetworkAddress] = scope.Name;
+                    }
                     _scopeNetworkToName = map;
                 }
             }
@@ -179,7 +188,7 @@ namespace DnsMacRecordsApp
                 return;
             }
 
-            _leases = leasesData.Response.Leases.Where(l => !string.IsNullOrEmpty(l.HardwareAddress)).ToList();
+            _leases = [.. leasesData.Response.Leases.Where(l => !string.IsNullOrEmpty(l.HardwareAddress))];
             Log(LogLevel.INFO, $"Cached {_leases.Count} active leases. Dynamic App Record interceptor is ready.");
 
             if (_config.EnableZoneSync)
@@ -194,7 +203,7 @@ namespace DnsMacRecordsApp
 
         private async Task ReconcileZonesAsync(IReadOnlyList<DhcpLeaseItem> activeLeases)
         {
-            var managedZones = new List<string> { _config.BaseDomain };
+            List<string> managedZones = [_config.BaseDomain];
             if (_config.SeparateRandomZone) managedZones.Add(_config.RandomMacZone);
 
             if (_config.CreateZones)
@@ -214,7 +223,7 @@ namespace DnsMacRecordsApp
                 {
                     var zoneData = await zoneResp.Content.ReadFromJsonAsync<ZoneRecordsApiResponse>();
                     if (zoneData?.Status == "ok" && zoneData.Response?.Records != null)
-                        existingRecords.AddRange(zoneData.Response.Records.Where(r => r.Type == "A" && r.Comments != null && r.Comments.Contains("MAC:")));
+                        existingRecords.AddRange(zoneData.Response.Records.Where(r => r.Type == "A" && r.Comments?.Contains("MAC:") is true));
                 }
             }
 
@@ -226,7 +235,7 @@ namespace DnsMacRecordsApp
                 if (cleanMac.Length != 12 || string.IsNullOrEmpty(lease.IpAddress)) continue;
 
                 bool isRandom = IsRandomizedMac(cleanMac);
-                string oui = cleanMac.Substring(0, 6);
+                string oui = cleanMac[..6];
                 string nic = cleanMac.Substring(6, 6);
                 string vendor = GetVendor(lease.HardwareAddress);
 
@@ -255,7 +264,7 @@ namespace DnsMacRecordsApp
             {
                 if (!processedDomains.Contains(oldRecord.Name))
                 {
-                    var macMatch = Regex.Match(oldRecord.Comments ?? "", @"MAC:\s*([0-9A-Fa-f:-]+)");
+                    var macMatch = MacCommentRegex().Match(oldRecord.Comments ?? "");
                     if (macMatch.Success)
                     {
                         Log(LogLevel.NOTICE, $"[DELETE] Removing stale A record: {oldRecord.Name}");
@@ -281,7 +290,7 @@ namespace DnsMacRecordsApp
                 Log(LogLevel.NOTICE, $"[INSERT] Creating new 'A' record for {fqdn} -> {lease.IpAddress}");
                 await AddDnsRecordAsync(targetZone, fqdn, "A", lease.IpAddress!, comment);
             }
-            else if (match.Value != lease.IpAddress || !(match.Comments ?? "").StartsWith($"MAC: {lease.HardwareAddress}"))
+            else if (match.Value != lease.IpAddress || match.Comments?.StartsWith($"MAC: {lease.HardwareAddress}") is not true)
             {
                 Log(LogLevel.NOTICE, $"[UPDATE] Modifying record for {fqdn} -> {lease.IpAddress}");
                 await AddDnsRecordAsync(targetZone, fqdn, "A", lease.IpAddress!, comment);
@@ -320,8 +329,8 @@ namespace DnsMacRecordsApp
             if (qname.Length <= appName.Length || !qname.EndsWith("." + appName))
                 return Task.FromResult<DnsDatagram?>(null);
 
-            string prefix = qname.Substring(0, qname.Length - appName.Length - 1);
-            List<DnsResourceRecord> answers = new List<DnsResourceRecord>();
+            string prefix = qname[..(qname.Length - appName.Length - 1)];
+            List<DnsResourceRecord> answers = [];
             bool handled = false;
 
             if (question.Type == DnsResourceRecordType.TXT)
@@ -354,7 +363,7 @@ namespace DnsMacRecordsApp
                 }
                 else if (prefix.EndsWith(".json"))
                 {
-                    string network = prefix.Substring(0, prefix.Length - 5);
+                    string network = prefix[..^5];
                     if (_scopeNetworkToName.TryGetValue(network, out string? scopeName))
                     {
                         handled = true;
@@ -411,12 +420,12 @@ namespace DnsMacRecordsApp
             if (answers.Count > 0)
             {
                 Log(LogLevel.DEBUG, $"Intercepted query for {qname}. Returning {answers.Count} dynamically generated responses.");
-                return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, answers.ToArray()));
+                return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, [.. answers]));
             }
 
             if (handled)
             {
-                return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, Array.Empty<DnsResourceRecord>()));
+                return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, []));
             }
 
             Log(LogLevel.DEBUG, $"Intercepted query for {qname} but found no mapping. Returning NXDOMAIN.");
@@ -436,7 +445,7 @@ namespace DnsMacRecordsApp
                 var getData = await getResp.Content.ReadFromJsonAsync<ZoneRecordsApiResponse>();
                 var existingPtr = getData?.Response?.Records?.FirstOrDefault(r => r.Type == "PTR");
 
-                if (existingPtr != null && existingPtr.Value != null && existingPtr.Value.Equals(fqdn, StringComparison.OrdinalIgnoreCase))
+                if (existingPtr?.Value?.Equals(fqdn, StringComparison.OrdinalIgnoreCase) is true)
                 {
                     Log(LogLevel.DEBUG, $"PTR for {ipAddress} already correctly points to {fqdn}. Skipping.");
                     return;
@@ -476,30 +485,30 @@ namespace DnsMacRecordsApp
 
             if (IsRandomizedMac(cleanMac)) return "PRIVATE";
 
-            string oui = cleanMac.Substring(0, 6);
+            string oui = cleanMac[..6];
             return _ouiDatabase.TryGetValue(oui, out var vendor) ? vendor : "UNKNOWN";
         }
 
-        private bool IsRandomizedMac(string cleanMac)
+        private static bool IsRandomizedMac(string cleanMac)
         {
             if (cleanMac.Length < 2) return false;
             char secondChar = cleanMac[1];
             return secondChar == '2' || secondChar == '6' || secondChar == 'A' || secondChar == 'E';
         }
 
-        private string GetFormattedTimestamp(string configTimeZoneId)
+        private static string GetFormattedTimestamp(string configTimeZoneId)
         {
             try { return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(configTimeZoneId)).ToString("yyyy-MM-dd HH:mm:ss zzz"); }
             catch { return DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss zzz"); }
         }
 
-        private string GetReverseZoneName(string ipAddress)
+        private static string GetReverseZoneName(string ipAddress)
         {
             var bytes = IPAddress.Parse(ipAddress).GetAddressBytes();
             return $"{bytes[2]}.{bytes[1]}.{bytes[0]}.in-addr.arpa";
         }
 
-        private string GetReverseDomainName(string ipAddress)
+        private static string GetReverseDomainName(string ipAddress)
         {
             var bytes = IPAddress.Parse(ipAddress).GetAddressBytes();
             return $"{bytes[3]}.{bytes[2]}.{bytes[1]}.{bytes[0]}.in-addr.arpa";

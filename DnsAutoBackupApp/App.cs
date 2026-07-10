@@ -22,7 +22,7 @@ namespace DnsAutoBackupApp
         ERROR = 4
     }
 
-    public sealed class App : IDnsApplication, IDisposable
+    public sealed partial class App : IDnsApplication, IDisposable
     {
         private IDnsServer? _dnsServer;
         private BackupConfig _config = new();
@@ -32,7 +32,13 @@ namespace DnsAutoBackupApp
         private readonly object _backupLock = new();
 
         public string? Description => "Automates Technitium configuration backups with cron scheduling, PBS-style retention, and Healthchecks.io monitoring.";
+
+#pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
+#pragma warning restore CA1822
+
+        [GeneratedRegex(@"backup_(\d{8}_\d{6})\.zip")]
+        private static partial Regex BackupFileRegex();
 
         public App()
         {
@@ -175,11 +181,11 @@ namespace DnsAutoBackupApp
                     return;
                 }
 
-                using (var contentStream = await response.Content.ReadAsStreamAsync())
-                using (var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
-                {
-                    await contentStream.CopyToAsync(fileStream);
-                }
+                // CA1261: Use 'await using' for asynchronous disposal
+                await using var contentStream = await response.Content.ReadAsStreamAsync();
+                await using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true);
+
+                await contentStream.CopyToAsync(fileStream);
 
                 Log(LogLevel.NOTICE, $"Backup archive successfully written to disk: {fullPath} ({new FileInfo(fullPath).Length / 1024} KB)");
 
@@ -224,7 +230,7 @@ namespace DnsAutoBackupApp
                 var dirInfo = new DirectoryInfo(_config.BackupDirectory);
                 var files = dirInfo.GetFiles("backup_*.zip")
                                    .Select(f => {
-                                       var match = Regex.Match(f.Name, @"backup_(\d{8}_\d{6})\.zip");
+                                       var match = BackupFileRegex().Match(f.Name);
                                        if (match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
                                            return new { File = f, Time = dt };
                                        return null;
@@ -293,7 +299,7 @@ namespace DnsAutoBackupApp
         {
             if (_disposed) return;
 
-            if (_config != null && _config.BackupOnShutdown && _httpClient != null)
+            if (_config?.BackupOnShutdown is true && _httpClient != null)
             {
                 _dnsServer?.WriteLog("[Backup INFO] Backup-on-Shutdown triggered. Flushing final system state synchronously...");
                 RunBackupPipelineAsync().GetAwaiter().GetResult();
@@ -310,7 +316,7 @@ namespace DnsAutoBackupApp
     {
         public static DateTime GetNextOccurrence(string cronExpression, DateTime baseTime)
         {
-            var fields = cronExpression.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var fields = cronExpression.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length != 5) throw new ArgumentException("Invalid 5-field cron notation pattern.");
 
             DateTime check = baseTime.AddSeconds(-baseTime.Second).AddMilliseconds(-baseTime.Millisecond).AddMinutes(1);
@@ -340,7 +346,7 @@ namespace DnsAutoBackupApp
             var parts = field.Split(',');
             foreach (var part in parts)
             {
-                if (part.Contains("/"))
+                if (part.Contains('/'))
                 {
                     var steps = part.Split('/');
                     int step = int.Parse(steps[1]);
@@ -349,16 +355,19 @@ namespace DnsAutoBackupApp
 
                     if (rangeStr != "*")
                     {
-                        if (rangeStr.Contains("-"))
+                        if (rangeStr.Contains('-'))
                         {
                             var r = rangeStr.Split('-');
                             start = int.Parse(r[0]); end = int.Parse(r[1]);
                         }
-                        else start = int.Parse(rangeStr);
+                        else
+                        {
+                            start = int.Parse(rangeStr);
+                        }
                     }
                     if (value >= start && value <= end && (value - start) % step == 0) return true;
                 }
-                else if (part.Contains("-"))
+                else if (part.Contains('-'))
                 {
                     var r = part.Split('-');
                     if (value >= int.Parse(r[0]) && value <= int.Parse(r[1])) return true;
