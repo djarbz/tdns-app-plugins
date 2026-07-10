@@ -1,37 +1,34 @@
-using System;
-using System.Collections.Generic;
+// ReSharper disable UnusedType.Global
+// ReSharper disable UnusedMember.Global
+// ReSharper disable AsyncVoidMethod
 using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using DnsServerCore.ApplicationCommon;
 
 namespace DnsAutoBackupApp
 {
     public enum LogLevel
     {
-        DEBUG = 0,
-        INFO = 1,
-        NOTICE = 2,
-        WARN = 3,
-        ERROR = 4
+        Debug = 0,
+        Info = 1,
+        Notice = 2,
+        Warn = 3,
+        Error = 4
     }
 
-    public sealed partial class App : IDnsApplication, IDisposable
+    public sealed partial class App : IDnsApplication
     {
         private IDnsServer? _dnsServer;
         private BackupConfig _config = new();
         private HttpClient? _httpClient;
         private readonly Timer _schedulerTimer;
         private bool _disposed;
-        private readonly object _backupLock = new();
 
-        public string? Description => "Automates Technitium configuration backups with cron scheduling, PBS-style retention, and Healthchecks.io monitoring.";
+        private readonly SemaphoreSlim _backupSemaphore = new(1, 1);
+
+        public string Description => "Automates Technitium configuration backups with cron scheduling, PBS-style retention, and Healthchecks.io monitoring.";
 
 #pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
@@ -53,24 +50,29 @@ namespace DnsAutoBackupApp
             if (!string.IsNullOrWhiteSpace(config))
             {
                 try { _config = JsonSerializer.Deserialize<BackupConfig>(config) ?? new BackupConfig(); }
-                catch (Exception ex) { Log(LogLevel.ERROR, $"Config parse failed: {ex.Message}"); }
+                catch (Exception ex) { Log(LogLevel.Error, $"Config parse failed: {ex.Message}"); }
             }
 
             if (string.IsNullOrWhiteSpace(_config.ApiToken) || _config.ApiToken == "GENERATE_TOKEN_IN_WEB_UI")
             {
-                Log(LogLevel.WARN, "API Token is missing or placeholder. Backup daemon suspended.");
+                Log(LogLevel.Warn, "API Token is missing or placeholder. Backup daemon suspended.");
                 _schedulerTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 return Task.CompletedTask;
             }
 
             _httpClient?.Dispose();
-            // The main client needs an infinite timeout for downloading massive blocklists/zones if configured
             _httpClient = new HttpClient { BaseAddress = new Uri(_config.ApiUrl), Timeout = Timeout.InfiniteTimeSpan };
 
             if (_config.BackupOnStart)
             {
-                Log(LogLevel.NOTICE, "Backup-on-Start option enabled. Triggering initialization backup worker...");
-                _ = Task.Run(async () => await RunBackupPipelineAsync());
+                Log(LogLevel.Notice, "Backup-on-Start option enabled. Triggering initialization backup worker...");
+                _ = Task.Run(async () => {
+                    if (await _backupSemaphore.WaitAsync(0))
+                    {
+                        try { await RunBackupPipelineAsync(); }
+                        finally { _backupSemaphore.Release(); }
+                    }
+                });
             }
 
             ScheduleNextOccurrence();
@@ -79,9 +81,9 @@ namespace DnsAutoBackupApp
 
         private void Log(LogLevel level, string message)
         {
-            if (_config != null && level >= (Enum.TryParse<LogLevel>(_config.LogLevelString, true, out var current) ? current : LogLevel.INFO))
+            if (level >= (Enum.TryParse<LogLevel>(_config.LogLevelString, true, out var current) ? current : LogLevel.Info))
             {
-                _dnsServer?.WriteLog($"[Backup {level.ToString().ToUpper()}] {message}");
+                _dnsServer?.WriteLog($"[Backup {level.ToString().ToUpperInvariant()}] {message}");
             }
         }
 
@@ -95,12 +97,12 @@ namespace DnsAutoBackupApp
                 DateTime nextRun = CronEngine.GetNextOccurrence(_config.CronSchedule, now);
                 TimeSpan delay = nextRun - now;
 
-                Log(LogLevel.INFO, $"Next scheduled backup calculated for: {nextRun:yyyy-MM-dd HH:mm:ss} (Sleeping for {delay.TotalHours:F2} hours)");
+                Log(LogLevel.Info, $"Next scheduled backup calculated for: {nextRun:yyyy-MM-dd HH:mm:ss} (Sleeping for {delay.TotalHours:F2} hours)");
                 _schedulerTimer.Change(delay, Timeout.InfiniteTimeSpan);
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Failed to calculate next cron boundary scheduling loop killed: {ex.Message}");
+                Log(LogLevel.Error, $"Failed to calculate next cron boundary scheduling loop killed: {ex.Message}");
                 _schedulerTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
         }
@@ -108,17 +110,26 @@ namespace DnsAutoBackupApp
         private async void SchedulerTimerCallback(object? state)
         {
             if (_disposed) return;
+
+            if (!await _backupSemaphore.WaitAsync(0))
+            {
+                Log(LogLevel.Warn, "A backup process is already running. Overlapping scheduled execution dropped.");
+                ScheduleNextOccurrence();
+                return;
+            }
+
             try
             {
-                Log(LogLevel.INFO, "Cron boundary hit. Executing scheduled backup...");
+                Log(LogLevel.Info, "Cron boundary hit. Executing scheduled backup...");
                 await RunBackupPipelineAsync();
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Error processing scheduled backup execution loop: {ex.Message}");
+                Log(LogLevel.Error, $"Error processing scheduled backup execution loop: {ex.Message}");
             }
             finally
             {
+                _backupSemaphore.Release();
                 ScheduleNextOccurrence();
             }
         }
@@ -133,36 +144,29 @@ namespace DnsAutoBackupApp
                 if (status == "start") targetUrl += "/start";
                 else if (status == "fail") targetUrl += "/fail";
 
-                // Enforce a strict 10 second timeout for pinging external monitors
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 var response = await _httpClient.GetAsync(targetUrl, cts.Token);
 
                 if (response.IsSuccessStatusCode)
-                    Log(LogLevel.DEBUG, $"Healthchecks.io ping successful: {targetUrl}");
+                    Log(LogLevel.Debug, $"Healthchecks.io ping successful: {targetUrl}");
                 else
-                    Log(LogLevel.WARN, $"Healthchecks.io ping returned unexpected status code: {response.StatusCode}");
+                    Log(LogLevel.Warn, $"Healthchecks.io ping returned unexpected status code: {response.StatusCode}");
             }
             catch (Exception ex)
             {
-                Log(LogLevel.WARN, $"Failed to ping Healthchecks.io endpoint (Task continues): {ex.Message}");
+                Log(LogLevel.Warn, $"Failed to ping Healthchecks.io endpoint (Task continues): {ex.Message}");
             }
         }
 
         private async Task RunBackupPipelineAsync()
         {
-            if (!Monitor.TryEnter(_backupLock))
-            {
-                Log(LogLevel.WARN, "A backup process is already running. Overlapping execution dropped.");
-                return;
-            }
-
             try
             {
                 await PingHealthchecksAsync("start");
 
                 if (!Directory.Exists(_config.BackupDirectory))
                 {
-                    Log(LogLevel.NOTICE, $"Configured directory missing. Creating filesystem tree: {_config.BackupDirectory}");
+                    Log(LogLevel.Notice, $"Configured directory missing. Creating filesystem tree: {_config.BackupDirectory}");
                     Directory.CreateDirectory(_config.BackupDirectory);
                 }
 
@@ -171,23 +175,22 @@ namespace DnsAutoBackupApp
                 string fullPath = Path.Combine(_config.BackupDirectory, fileName);
 
                 string apiPath = BuildBackupQueryString();
-                Log(LogLevel.DEBUG, $"Requesting download stream endpoint from: {apiPath}");
+                Log(LogLevel.Debug, $"Requesting download stream endpoint from: {apiPath}");
 
                 using var response = await _httpClient!.GetAsync(apiPath, HttpCompletionOption.ResponseHeadersRead);
                 if (!response.IsSuccessStatusCode)
                 {
-                    Log(LogLevel.ERROR, $"Upstream backup engine rejected the download. Status: {response.StatusCode}");
+                    Log(LogLevel.Error, $"Upstream backup engine rejected the download. Status: {response.StatusCode}");
                     await PingHealthchecksAsync("fail");
                     return;
                 }
 
-                // CA1261: Use 'await using' for asynchronous disposal
                 await using var contentStream = await response.Content.ReadAsStreamAsync();
                 await using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true);
 
                 await contentStream.CopyToAsync(fileStream);
 
-                Log(LogLevel.NOTICE, $"Backup archive successfully written to disk: {fullPath} ({new FileInfo(fullPath).Length / 1024} KB)");
+                Log(LogLevel.Notice, $"Backup archive successfully written to disk: {fullPath} ({new FileInfo(fullPath).Length / 1024} KB)");
 
                 PruneOldBackups();
 
@@ -195,12 +198,8 @@ namespace DnsAutoBackupApp
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Backup pipeline crash: {ex.Message}");
+                Log(LogLevel.Error, $"Backup pipeline crash: {ex.Message}");
                 await PingHealthchecksAsync("fail");
-            }
-            finally
-            {
-                Monitor.Exit(_backupLock);
             }
         }
 
@@ -280,18 +279,18 @@ namespace DnsAutoBackupApp
                 {
                     if (!keepList.Contains(item!.File.FullName))
                     {
-                        Log(LogLevel.DEBUG, $"[PRUNE] Purging old file out of retention assignment context: {item.File.Name}");
+                        Log(LogLevel.Debug, $"[PRUNE] Purging old file out of retention assignment context: {item.File.Name}");
                         item.File.Delete();
                         pruneCount++;
                     }
                 }
 
                 if (pruneCount > 0)
-                    Log(LogLevel.NOTICE, $"Retention cleaner pass finished. Successfully purged {pruneCount} old archives.");
+                    Log(LogLevel.Notice, $"Retention cleaner pass finished. Successfully purged {pruneCount} old archives.");
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Retention cleaner sweep exception: {ex.Message}");
+                Log(LogLevel.Error, $"Retention cleaner sweep exception: {ex.Message}");
             }
         }
 
@@ -299,7 +298,7 @@ namespace DnsAutoBackupApp
         {
             if (_disposed) return;
 
-            if (_config?.BackupOnShutdown is true && _httpClient != null)
+            if (_config.BackupOnShutdown && _httpClient != null)
             {
                 _dnsServer?.WriteLog("[Backup INFO] Backup-on-Shutdown triggered. Flushing final system state synchronously...");
                 RunBackupPipelineAsync().GetAwaiter().GetResult();
@@ -308,6 +307,7 @@ namespace DnsAutoBackupApp
             _disposed = true;
             _schedulerTimer.Dispose();
             _httpClient?.Dispose();
+            _backupSemaphore.Dispose();
         }
     }
 

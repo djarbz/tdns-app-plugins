@@ -1,16 +1,12 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+// ReSharper disable UnusedType.Global
+// ReSharper disable UnusedMember.Global
+// ReSharper disable AsyncVoidMethod
 using System.Net;
-using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using DnsServerCore.ApplicationCommon;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
@@ -19,18 +15,21 @@ namespace DnsMacRecordsApp
 {
     public enum LogLevel
     {
-        DEBUG = 0,
-        INFO = 1,
-        NOTICE = 2,
-        WARN = 3,
-        ERROR = 4
+        Debug = 0,
+        Info = 1,
+        Notice = 2,
+        Warn = 3,
+        Error = 4
     }
 
-    public sealed partial class App : IDnsApplication, IDnsAppRecordRequestHandler, IDisposable
+    public sealed partial class App : IDnsApplication, IDnsAppRecordRequestHandler
     {
         private IDnsServer? _dnsServer;
         private MacTrackerConfig _config = new();
         private HttpClient? _httpClient;
+
+        // Use a static client to avoid Socket Exhaustion warnings
+        private static readonly HttpClient OuiDownloadClient = new();
 
         private readonly Dictionary<string, string> _ouiDatabase = new(StringComparer.OrdinalIgnoreCase);
 
@@ -40,11 +39,10 @@ namespace DnsMacRecordsApp
 
         private string? _apiUsername;
 
-        // In-Memory Cache for the Dynamic App Record Interceptor
         private List<DhcpLeaseItem> _leases = [];
         private Dictionary<string, string> _scopeNetworkToName = [];
 
-        public string? Description => "Automated background sync mapping DHCP MAC addresses to DNS zones, with dynamic APP record lookup support.";
+        public string Description => "Automated background sync mapping DHCP MAC addresses to DNS zones, with dynamic APP record lookup support.";
 
 #pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
@@ -66,55 +64,55 @@ namespace DnsMacRecordsApp
             if (string.IsNullOrWhiteSpace(config))
             {
                 _config = new MacTrackerConfig { LogLevelString = "INFO" };
-                Log(LogLevel.WARN, "No config provided by UI. Loaded defaults with INFO log level forcefully enabled.");
+                Log(LogLevel.Warn, "No config provided by UI. Loaded defaults with INFO log level forcefully enabled.");
             }
             else
             {
                 try { _config = JsonSerializer.Deserialize<MacTrackerConfig>(config) ?? new MacTrackerConfig(); }
                 catch (Exception ex) {
                     _config = new MacTrackerConfig { LogLevelString = "INFO" };
-                    Log(LogLevel.ERROR, $"Config parsing failed, falling back to defaults. Error: {ex.Message}");
+                    Log(LogLevel.Error, $"Config parsing failed, falling back to defaults. Error: {ex.Message}");
                 }
             }
 
             if (string.IsNullOrWhiteSpace(_config.ApiToken) || _config.ApiToken == "GENERATE_TOKEN_IN_WEB_UI")
             {
-                Log(LogLevel.WARN, "API Token is missing or set to default. The sync loop will remain suspended until a valid API Token is provided and saved.");
+                Log(LogLevel.Warn, "API Token is missing or set to default. The sync loop will remain suspended until a valid API Token is provided and saved.");
                 _syncTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 return Task.CompletedTask;
             }
 
-            Log(LogLevel.DEBUG, $"Initializing HttpClient for API URL: {_config.ApiUrl}");
+            Log(LogLevel.Debug, $"Initializing HttpClient for API URL: {_config.ApiUrl}");
             _httpClient?.Dispose();
             _httpClient = new HttpClient { BaseAddress = new Uri(_config.ApiUrl) };
 
             if (!_isLoadingOui && _ouiDatabase.Count == 0)
             {
-                Log(LogLevel.DEBUG, "Spawning background task to load OUI Database...");
+                Log(LogLevel.Debug, "Spawning background task to load OUI Database...");
                 _isLoadingOui = true;
                 _ = Task.Run(async () => await LoadOuiDatabaseAsync());
             }
 
-            Log(LogLevel.DEBUG, "Starting Sync Timer (Immediate fire first)...");
+            Log(LogLevel.Debug, "Starting Sync Timer (Immediate fire first)...");
             _syncTimer.Change(0, Timeout.Infinite);
 
-            Log(LogLevel.INFO, "Plugin initialization complete.");
+            Log(LogLevel.Info, "Plugin initialization complete.");
             return Task.CompletedTask;
         }
 
         private LogLevel GetCurrentLogLevel()
         {
-            if (Enum.TryParse<LogLevel>(_config?.LogLevelString, true, out var level))
+            if (Enum.TryParse<LogLevel>(_config.LogLevelString, true, out var level))
                 return level;
 
-            return LogLevel.INFO;
+            return LogLevel.Info;
         }
 
         private void Log(LogLevel level, string message)
         {
             if (level >= GetCurrentLogLevel())
             {
-                _dnsServer?.WriteLog($"[MacTracker {level.ToString().ToUpper()}] {message}");
+                _dnsServer?.WriteLog($"[MacTracker {level.ToString().ToUpperInvariant()}] {message}");
             }
         }
 
@@ -123,19 +121,19 @@ namespace DnsMacRecordsApp
             if (_disposed) return;
             try
             {
-                Log(LogLevel.DEBUG, "--- SYNC TIMER TICK STARTED ---");
+                Log(LogLevel.Debug, "--- SYNC TIMER TICK STARTED ---");
                 await SyncDhcpDataAsync();
-                Log(LogLevel.DEBUG, "--- SYNC TIMER TICK FINISHED ---");
+                Log(LogLevel.Debug, "--- SYNC TIMER TICK FINISHED ---");
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Synchronization failed on this tick: {ex.Message}\n{ex.StackTrace}");
+                Log(LogLevel.Error, $"Synchronization failed on this tick: {ex.Message}\n{ex.StackTrace}");
             }
             finally
             {
-                if (!_disposed && _config != null)
+                if (!_disposed)
                 {
-                    Log(LogLevel.DEBUG, $"Rescheduling next tick in {_config.SyncIntervalSeconds} seconds.");
+                    Log(LogLevel.Debug, $"Rescheduling next tick in {_config.SyncIntervalSeconds} seconds.");
                     _syncTimer.Change(TimeSpan.FromSeconds(_config.SyncIntervalSeconds), Timeout.InfiniteTimeSpan);
                 }
             }
@@ -152,16 +150,16 @@ namespace DnsMacRecordsApp
                 {
                     var sessionData = await sessionResp.Content.ReadFromJsonAsync<SessionApiResponse>();
                     _apiUsername = sessionData?.Response?.Username;
-                    Log(LogLevel.DEBUG, $"Plugin authenticated as limited user: '{_apiUsername}'");
+                    Log(LogLevel.Debug, $"Plugin authenticated as limited user: '{_apiUsername}'");
                 }
             }
 
-            Log(LogLevel.DEBUG, "Fetching DHCP Scopes via API...");
+            Log(LogLevel.Debug, "Fetching DHCP Scopes via API...");
             var scopesResp = await _httpClient.GetAsync($"/api/dhcp/scopes/list?token={_config.ApiToken}");
             if (scopesResp.IsSuccessStatusCode)
             {
                 var scopesData = await scopesResp.Content.ReadFromJsonAsync<DhcpScopesApiResponse>();
-                if (scopesData?.Status == "ok" && scopesData.Response?.Scopes != null)
+                if (scopesData is { Status: "ok", Response.Scopes: not null })
                 {
                     var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var scope in scopesData.Response.Scopes)
@@ -173,23 +171,23 @@ namespace DnsMacRecordsApp
                 }
             }
 
-            Log(LogLevel.DEBUG, "Fetching DHCP Leases via API...");
+            Log(LogLevel.Debug, "Fetching DHCP Leases via API...");
             var leasesResp = await _httpClient.GetAsync($"/api/dhcp/leases/list?token={_config.ApiToken}");
             if (!leasesResp.IsSuccessStatusCode)
             {
-                Log(LogLevel.ERROR, $"DHCP Leases API request failed with status: {leasesResp.StatusCode}");
+                Log(LogLevel.Error, $"DHCP Leases API request failed with status: {leasesResp.StatusCode}");
                 return;
             }
 
             var leasesData = await leasesResp.Content.ReadFromJsonAsync<DhcpLeasesApiResponse>();
             if (leasesData?.Status != "ok" || leasesData.Response?.Leases == null)
             {
-                Log(LogLevel.WARN, "DHCP API returned OK, but payload was invalid or contained no leases.");
+                Log(LogLevel.Warn, "DHCP API returned OK, but payload was invalid or contained no leases.");
                 return;
             }
 
             _leases = [.. leasesData.Response.Leases.Where(l => !string.IsNullOrEmpty(l.HardwareAddress))];
-            Log(LogLevel.INFO, $"Cached {_leases.Count} active leases. Dynamic App Record interceptor is ready.");
+            Log(LogLevel.Info, $"Cached {_leases.Count} active leases. Dynamic App Record interceptor is ready.");
 
             if (_config.EnableZoneSync)
             {
@@ -197,7 +195,7 @@ namespace DnsMacRecordsApp
             }
             else
             {
-                Log(LogLevel.DEBUG, "Zone Sync is disabled in config. Skipping physical record reconciliation.");
+                Log(LogLevel.Debug, "Zone Sync is disabled in config. Skipping physical record reconciliation.");
             }
         }
 
@@ -217,12 +215,12 @@ namespace DnsMacRecordsApp
             var existingRecords = new List<DnsRecordItem>();
             foreach (var zone in managedZones)
             {
-                Log(LogLevel.DEBUG, $"Querying existing DNS records in zone: {zone}");
+                Log(LogLevel.Debug, $"Querying existing DNS records in zone: {zone}");
                 var zoneResp = await _httpClient!.GetAsync($"/api/zones/records/get?token={_config.ApiToken}&domain={zone}&listZone=true");
                 if (zoneResp.IsSuccessStatusCode)
                 {
                     var zoneData = await zoneResp.Content.ReadFromJsonAsync<ZoneRecordsApiResponse>();
-                    if (zoneData?.Status == "ok" && zoneData.Response?.Records != null)
+                    if (zoneData is { Status: "ok", Response.Records: not null })
                         existingRecords.AddRange(zoneData.Response.Records.Where(r => r.Type == "A" && r.Comments?.Contains("MAC:") is true));
                 }
             }
@@ -267,7 +265,7 @@ namespace DnsMacRecordsApp
                     var macMatch = MacCommentRegex().Match(oldRecord.Comments ?? "");
                     if (macMatch.Success)
                     {
-                        Log(LogLevel.NOTICE, $"[DELETE] Removing stale A record: {oldRecord.Name}");
+                        Log(LogLevel.Notice, $"[DELETE] Removing stale A record: {oldRecord.Name}");
                         string targetZone = managedZones.FirstOrDefault(z => oldRecord.Name.EndsWith(z, StringComparison.OrdinalIgnoreCase)) ?? _config.BaseDomain;
 
                         await DeleteDnsRecordAsync(targetZone, oldRecord.Name, "A", oldRecord.Value!);
@@ -287,12 +285,12 @@ namespace DnsMacRecordsApp
 
             if (match == null)
             {
-                Log(LogLevel.NOTICE, $"[INSERT] Creating new 'A' record for {fqdn} -> {lease.IpAddress}");
+                Log(LogLevel.Notice, $"[INSERT] Creating new 'A' record for {fqdn} -> {lease.IpAddress}");
                 await AddDnsRecordAsync(targetZone, fqdn, "A", lease.IpAddress!, comment);
             }
             else if (match.Value != lease.IpAddress || match.Comments?.StartsWith($"MAC: {lease.HardwareAddress}") is not true)
             {
-                Log(LogLevel.NOTICE, $"[UPDATE] Modifying record for {fqdn} -> {lease.IpAddress}");
+                Log(LogLevel.Notice, $"[UPDATE] Modifying record for {fqdn} -> {lease.IpAddress}");
                 await AddDnsRecordAsync(targetZone, fqdn, "A", lease.IpAddress!, comment);
             }
         }
@@ -305,22 +303,21 @@ namespace DnsMacRecordsApp
                 var createData = await createResp.Content.ReadFromJsonAsync<GenericApiResponse>();
                 if (createData?.Status == "ok")
                 {
-                    Log(LogLevel.NOTICE, $"Automatically created zone: {zone}");
+                    Log(LogLevel.Notice, $"Automatically created zone: {zone}");
 
                     if (!string.IsNullOrEmpty(_apiUsername))
                     {
                         var permResp = await _httpClient.GetAsync($"/api/zones/permissions/set?token={_config.ApiToken}&zone={zone}&userPermissions={_apiUsername}|true|true|true");
                         if (permResp.IsSuccessStatusCode)
                         {
-                            Log(LogLevel.DEBUG, $"Self-granted View/Modify/Delete permissions for new zone '{zone}'.");
+                            Log(LogLevel.Debug, $"Self-granted View/Modify/Delete permissions for new zone '{zone}'.");
                         }
                     }
                 }
             }
         }
 
-        // --- THE DNS REQUEST INTERCEPTOR ---
-        public Task<DnsDatagram?> ProcessRequestAsync(DnsDatagram request, IPEndPoint remoteEP, DnsTransportProtocol protocol, bool isRecursionAllowed, string zoneName, string appRecordName, uint appRecordTtl, string appRecordData)
+        public Task<DnsDatagram?> ProcessRequestAsync(DnsDatagram request, IPEndPoint remoteEp, DnsTransportProtocol protocol, bool isRecursionAllowed, string zoneName, string appRecordName, uint appRecordTtl, string appRecordData)
         {
             DnsQuestionRecord question = request.Question[0];
             string qname = question.Name.ToLowerInvariant();
@@ -419,7 +416,7 @@ namespace DnsMacRecordsApp
 
             if (answers.Count > 0)
             {
-                Log(LogLevel.DEBUG, $"Intercepted query for {qname}. Returning {answers.Count} dynamically generated responses.");
+                Log(LogLevel.Debug, $"Intercepted query for {qname}. Returning {answers.Count} dynamically generated responses.");
                 return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, [.. answers]));
             }
 
@@ -428,7 +425,7 @@ namespace DnsMacRecordsApp
                 return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NoError, request.Question, []));
             }
 
-            Log(LogLevel.DEBUG, $"Intercepted query for {qname} but found no mapping. Returning NXDOMAIN.");
+            Log(LogLevel.Debug, $"Intercepted query for {qname} but found no mapping. Returning NXDOMAIN.");
             return Task.FromResult<DnsDatagram?>(new DnsDatagram(request.Identifier, true, request.OPCODE, true, false, request.RecursionDesired, isRecursionAllowed, false, false, DnsResponseCode.NxDomain, request.Question));
         }
 
@@ -438,7 +435,6 @@ namespace DnsMacRecordsApp
             string ptrZone = GetReverseZoneName(ipAddress);
             string ptrDomain = GetReverseDomainName(ipAddress);
 
-            // Explicitly verify the existing PTR to prevent unneeded overwrites
             var getResp = await _httpClient!.GetAsync($"/api/zones/records/get?token={_config.ApiToken}&domain={ptrDomain}&type=PTR");
             if (getResp.IsSuccessStatusCode)
             {
@@ -447,7 +443,7 @@ namespace DnsMacRecordsApp
 
                 if (existingPtr?.Value?.Equals(fqdn, StringComparison.OrdinalIgnoreCase) is true)
                 {
-                    Log(LogLevel.DEBUG, $"PTR for {ipAddress} already correctly points to {fqdn}. Skipping.");
+                    Log(LogLevel.Debug, $"PTR for {ipAddress} already correctly points to {fqdn}. Skipping.");
                     return;
                 }
             }
@@ -457,7 +453,7 @@ namespace DnsMacRecordsApp
                 await CreateZoneWithPermissionsAsync(ptrZone);
             }
 
-            Log(LogLevel.NOTICE, $"[PTR UPDATE] Setting PTR for {ipAddress} -> {fqdn}");
+            Log(LogLevel.Notice, $"[PTR UPDATE] Setting PTR for {ipAddress} -> {fqdn}");
             await AddDnsRecordAsync(ptrZone, ptrDomain, "PTR", fqdn, comment);
         }
 
@@ -466,7 +462,7 @@ namespace DnsMacRecordsApp
             string valueParam = type == "A" ? "ipAddress" : "ptrName";
             var url = $"/api/zones/records/add?token={_config.ApiToken}&zone={zone}&domain={domain}&type={type}&{valueParam}={value}&comments={Uri.EscapeDataString(comment)}&ttl=3600&overwrite=true";
             var response = await _httpClient!.GetAsync(url);
-            if (!response.IsSuccessStatusCode) Log(LogLevel.WARN, $"API POST Failed ({response.StatusCode}) for [ADD] {domain} -> {value}");
+            if (!response.IsSuccessStatusCode) Log(LogLevel.Warn, $"API POST Failed ({response.StatusCode}) for [ADD] {domain} -> {value}");
         }
 
         private async Task DeleteDnsRecordAsync(string zone, string domain, string type, string value)
@@ -474,7 +470,7 @@ namespace DnsMacRecordsApp
             string valueParam = type == "A" ? "ipAddress" : "ptrName";
             var url = $"/api/zones/records/delete?token={_config.ApiToken}&zone={zone}&domain={domain}&type={type}&{valueParam}={value}";
             var response = await _httpClient!.GetAsync(url);
-            if (!response.IsSuccessStatusCode) Log(LogLevel.WARN, $"API POST Failed ({response.StatusCode}) for [DELETE] {domain} -> {value}");
+            if (!response.IsSuccessStatusCode) Log(LogLevel.Warn, $"API POST Failed ({response.StatusCode}) for [DELETE] {domain} -> {value}");
         }
 
         private string GetVendor(string? macAddress)
@@ -486,7 +482,7 @@ namespace DnsMacRecordsApp
             if (IsRandomizedMac(cleanMac)) return "PRIVATE";
 
             string oui = cleanMac[..6];
-            return _ouiDatabase.TryGetValue(oui, out var vendor) ? vendor : "UNKNOWN";
+            return _ouiDatabase.GetValueOrDefault(oui, "UNKNOWN");
         }
 
         private static bool IsRandomizedMac(string cleanMac)
@@ -518,12 +514,11 @@ namespace DnsMacRecordsApp
         {
             try
             {
-                Log(LogLevel.DEBUG, $"Downloading IEEE OUI file from: {_config.OuiDatabaseUrl}");
-                using var client = new HttpClient();
-                using var reader = new StringReader(await client.GetStringAsync(_config.OuiDatabaseUrl));
-                string? line;
+                Log(LogLevel.Debug, $"Downloading IEEE OUI file from: {_config.OuiDatabaseUrl}");
+                using var reader = new StringReader(await OuiDownloadClient.GetStringAsync(_config.OuiDatabaseUrl));
+
                 int count = 0;
-                while ((line = await reader.ReadLineAsync()) != null)
+                while (await reader.ReadLineAsync() is { } line)
                 {
                     if (line.Contains("(hex)"))
                     {
@@ -535,21 +530,20 @@ namespace DnsMacRecordsApp
                         }
                     }
                 }
-                Log(LogLevel.INFO, $"Successfully parsed {count} IEEE OUI mappings.");
+                Log(LogLevel.Info, $"Successfully parsed {count} IEEE OUI mappings.");
             }
-            catch (Exception ex) { Log(LogLevel.ERROR, $"Failed loading OUI Data: {ex.Message}"); }
+            catch (Exception ex) { Log(LogLevel.Error, $"Failed loading OUI Data: {ex.Message}"); }
             finally { _isLoadingOui = false; }
         }
 
         public void Dispose()
         {
-            if (!_disposed)
-            {
-                Log(LogLevel.INFO, "Disposing MacTrackerApp resources...");
-                _disposed = true;
-                _syncTimer?.Dispose();
-                _httpClient?.Dispose();
-            }
+            if (_disposed) return;
+
+            Log(LogLevel.Info, "Disposing MacTrackerApp resources...");
+            _disposed = true;
+            _syncTimer.Dispose();
+            _httpClient?.Dispose();
         }
     }
 

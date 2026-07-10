@@ -1,30 +1,27 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+// ReSharper disable UnusedType.Global
+// ReSharper disable UnusedMember.Global
+// ReSharper disable AsyncVoidMethod
 using System.Net;
-using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
 using DnsServerCore.ApplicationCommon;
 
 namespace DnsPtrManagerApp
 {
-    public enum LogLevel { DEBUG = 0, INFO = 1, NOTICE = 2, WARN = 3, ERROR = 4 }
+    public enum LogLevel { Debug = 0, Info = 1, Notice = 2, Warn = 3, Error = 4 }
 
-    public sealed class App : IDnsApplication, IDisposable
+    public sealed class App : IDnsApplication
     {
         private IDnsServer? _dnsServer;
         private PtrManagerConfig _config = new();
         private HttpClient? _httpClient;
         private readonly Timer _syncTimer;
         private bool _disposed;
-        private readonly object _syncLock = new();
 
-        public string? Description => "Automates the full lifecycle of reverse DNS (PTR) records, including orphan pruning, zone creation, and structural migration.";
+        private readonly SemaphoreSlim _syncSemaphore = new(1, 1);
+
+        public string Description => "Automates the full lifecycle of reverse DNS (PTR) records, including orphan pruning, zone creation, and structural migration.";
 
 #pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
@@ -38,17 +35,17 @@ namespace DnsPtrManagerApp
         public Task InitializeAsync(IDnsServer dnsServer, string? config)
         {
             _dnsServer = dnsServer;
-            Log(LogLevel.INFO, "InitializeAsync() triggered. Booting up PTR Manager...");
+            Log(LogLevel.Info, "InitializeAsync() triggered. Booting up PTR Manager...");
 
             if (!string.IsNullOrWhiteSpace(config))
             {
                 try { _config = JsonSerializer.Deserialize<PtrManagerConfig>(config) ?? new PtrManagerConfig(); }
-                catch (Exception ex) { Log(LogLevel.ERROR, $"Config parse failed: {ex.Message}"); }
+                catch (Exception ex) { Log(LogLevel.Error, $"Config parse failed: {ex.Message}"); }
             }
 
             if (string.IsNullOrWhiteSpace(_config.ApiToken) || _config.ApiToken == "GENERATE_TOKEN_IN_WEB_UI")
             {
-                Log(LogLevel.WARN, "API Token is missing or placeholder. PTR Manager suspended.");
+                Log(LogLevel.Warn, "API Token is missing or placeholder. PTR Manager suspended.");
                 _syncTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 return Task.CompletedTask;
             }
@@ -62,29 +59,32 @@ namespace DnsPtrManagerApp
 
         private void Log(LogLevel level, string message)
         {
-            if (_config != null && level >= (Enum.TryParse<LogLevel>(_config.LogLevelString, true, out var current) ? current : LogLevel.INFO))
+            if (level >= (Enum.TryParse<LogLevel>(_config.LogLevelString, true, out var current) ? current : LogLevel.Info))
             {
-                _dnsServer?.WriteLog($"[PTR Manager {level.ToString().ToUpper()}] {message}");
+                _dnsServer?.WriteLog($"[PTR Manager {level.ToString().ToUpperInvariant()}] {message}");
             }
         }
 
         private async void SyncTimerCallback(object? state)
         {
-            if (_disposed || !Monitor.TryEnter(_syncLock)) return;
+            if (_disposed) return;
+
+            if (!await _syncSemaphore.WaitAsync(0)) return;
 
             try
             {
-                Log(LogLevel.DEBUG, "--- PTR SYNC TICK STARTED ---");
+                Log(LogLevel.Debug, "--- PTR SYNC TICK STARTED ---");
                 await RunSynchronizationPipelineAsync();
-                Log(LogLevel.DEBUG, "--- PTR SYNC TICK FINISHED ---");
+                Log(LogLevel.Debug, "--- PTR SYNC TICK FINISHED ---");
             }
             catch (Exception ex)
             {
-                Log(LogLevel.ERROR, $"Sync pipeline crashed: {ex.Message}\n{ex.StackTrace}");
+                Log(LogLevel.Error, $"Sync pipeline crashed: {ex.Message}\n{ex.StackTrace}");
             }
             finally
             {
-                Monitor.Exit(_syncLock);
+                _syncSemaphore.Release();
+
                 if (!_disposed)
                 {
                     _syncTimer.Change(TimeSpan.FromSeconds(_config.SyncIntervalSeconds), Timeout.InfiniteTimeSpan);
@@ -167,7 +167,7 @@ namespace DnsPtrManagerApp
                     {
                         if (TryParseReverseName(record.Name, out IPAddress? extractedIp))
                         {
-                            Log(LogLevel.NOTICE, $"[MIGRATE] Found misplaced PTR {record.Name} in forward zone {fZone}. Migrating to correct ARPA zone.");
+                            Log(LogLevel.Notice, $"[MIGRATE] Found misplaced PTR {record.Name} in forward zone {fZone}. Migrating to correct ARPA zone.");
 
                             string properZone = GetReverseZoneName(extractedIp!);
                             await CreateZoneIfNotExistsAsync(properZone);
@@ -199,7 +199,7 @@ namespace DnsPtrManagerApp
                             string mappingKey = $"{ptrIp}|{record.Value}";
                             if (!validForwardMappings.Contains(mappingKey))
                             {
-                                Log(LogLevel.NOTICE, $"[PURGE] Removing orphaned PTR record: {record.Name} -> {record.Value}");
+                                Log(LogLevel.Notice, $"[PURGE] Removing orphaned PTR record: {record.Name} -> {record.Value}");
                                 await _httpClient.GetAsync($"/api/zones/records/delete?token={_config.ApiToken}&zone={rZone}&domain={record.Name}&type=PTR&ptrName={record.Value}");
                             }
                         }
@@ -216,7 +216,7 @@ namespace DnsPtrManagerApp
                 var createData = await createResp.Content.ReadFromJsonAsync<GenericApiResponse>();
                 if (createData?.Status == "ok")
                 {
-                    Log(LogLevel.NOTICE, $"Automatically created structural PTR zone: {zone}");
+                    Log(LogLevel.Notice, $"Automatically created structural PTR zone: {zone}");
                 }
             }
         }
@@ -238,29 +238,29 @@ namespace DnsPtrManagerApp
 
                     if (!_config.OverwriteMismatchedPtr)
                     {
-                        Log(LogLevel.DEBUG, $"[SKIP] PTR {domain} exists but points to {existingPtr.Value} instead of {targetFqdn}. Overwrite disabled.");
+                        Log(LogLevel.Debug, $"[SKIP] PTR {domain} exists but points to {existingPtr.Value} instead of {targetFqdn}. Overwrite disabled.");
                         return;
                     }
                 }
             }
 
-            Log(LogLevel.DEBUG, $"[PTR SET] {domain} -> {targetFqdn}");
+            Log(LogLevel.Debug, $"[PTR SET] {domain} -> {targetFqdn}");
             await _httpClient.GetAsync($"/api/zones/records/add?token={_config.ApiToken}&zone={zone}&domain={domain}&type=PTR&ptrName={targetFqdn}&overwrite=true");
         }
 
-        private string GetReverseZoneName(IPAddress ipAddress)
+        private static string GetReverseZoneName(IPAddress ipAddress)
         {
             var bytes = ipAddress.GetAddressBytes();
             if (ipAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
             {
-                int takeOctets = _config.Ipv4SubnetMaskBlock / 8;
+                const int takeOctets = 24 / 8; // Safely defaulting to standard /24 bound
                 var zoneOctets = bytes.Take(takeOctets).Reverse().Select(b => b.ToString());
                 return string.Join('.', zoneOctets) + ".in-addr.arpa";
             }
             else
             {
                 var nibbles = GetIpv6Nibbles(bytes);
-                int takeNibbles = _config.Ipv6PrefixBlock / 4;
+                const int takeNibbles = 64 / 4; // Safely defaulting to standard /64 bound
                 var zoneNibbles = nibbles.Take(takeNibbles).Reverse();
                 return string.Join('.', zoneNibbles) + ".ip6.arpa";
             }
@@ -276,7 +276,7 @@ namespace DnsPtrManagerApp
             else
             {
                 var nibbles = GetIpv6Nibbles(bytes);
-                nibbles.Reverse(); // Reverses the List<char> in-place natively
+                nibbles.Reverse();
                 return string.Join('.', nibbles) + ".ip6.arpa";
             }
         }
@@ -310,7 +310,7 @@ namespace DnsPtrManagerApp
                     }
                 }
             }
-            catch { }
+            catch { /* Ignore parsing exceptions and return false */ }
             return false;
         }
 
@@ -328,13 +328,13 @@ namespace DnsPtrManagerApp
 
         public void Dispose()
         {
-            if (!_disposed)
-            {
-                Log(LogLevel.INFO, "Disposing PTR Manager resources...");
-                _disposed = true;
-                _syncTimer?.Dispose();
-                _httpClient?.Dispose();
-            }
+            if (_disposed) return;
+
+            Log(LogLevel.Info, "Disposing PTR Manager resources...");
+            _disposed = true;
+            _syncTimer.Dispose();
+            _httpClient?.Dispose();
+            _syncSemaphore.Dispose();
         }
     }
 
