@@ -69,12 +69,18 @@ runs:
         cp ${{ inputs.project }}/bin/Release/${{ inputs.project }}.deps.json staging/
         cp ${{ inputs.project }}/dnsApp.config staging/
 
-        DESC=$(grep "<Description>" ${{ inputs.project }}/${{ inputs.project }}.csproj | sed -e 's/^[[:space:]]*<Description>//' -e 's/<\/Description>.*//')
+        # Look for a custom <DisplayName> tag, fallback to the project name if missing
+        DISPLAY_NAME=$(grep "<DisplayName>" ${{ inputs.project }}/${{ inputs.project }}.csproj | sed -e 's/^[[:space:]]*<DisplayName>//' -e 's/<\/DisplayName>.*//' || true)
+        if [ -z "$DISPLAY_NAME" ]; then
+          DISPLAY_NAME="${{ inputs.project }}"
+        fi
+
+        DESC=$(grep "<Description>" ${{ inputs.project }}/${{ inputs.project }}.csproj | sed -e 's/^[[:space:]]*<Description>//' -e 's/<\/Description>.*//' || true)
 
         cat <<EOF > staging/manifest.json
         {
           "id": "${{ inputs.project }}",
-          "name": "${{ inputs.project }}",
+          "name": "${DISPLAY_NAME}",
           "description": "${DESC}",
           "version": "${{ inputs.version }}",
           "author": "${{ github.repository_owner }}",

@@ -10,6 +10,7 @@
 
     <AssemblyName>DnsMacRecordsApp</AssemblyName>
     <RootNamespace>DnsMacRecordsApp</RootNamespace>
+    <DisplayName>Automated MAC Records</DisplayName>
     <Description>Automated background sync mapping DHCP MAC addresses to DNS zones.</Description>
 
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>

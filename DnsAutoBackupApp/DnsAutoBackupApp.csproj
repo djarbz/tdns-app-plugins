@@ -10,6 +10,7 @@
 
     <AssemblyName>DnsAutoBackupApp</AssemblyName>
     <RootNamespace>DnsAutoBackupApp</RootNamespace>
+    <DisplayName>Automated Config Backup</DisplayName>
     <Description>Automates Technitium configuration backups with cron scheduling, PBS-style retention, and Healthchecks.io monitoring.</Description>
 
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>

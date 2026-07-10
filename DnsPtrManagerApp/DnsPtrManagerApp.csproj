@@ -10,6 +10,7 @@
 
     <AssemblyName>DnsPtrManagerApp</AssemblyName>
     <RootNamespace>DnsPtrManagerApp</RootNamespace>
+    <DisplayName>Automated PTR Manager</DisplayName>
     <Description>Automates the full lifecycle of reverse DNS (PTR) records, including orphan pruning, zone creation, and structural migration.</Description>
 
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
