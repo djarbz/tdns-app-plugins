@@ -11,22 +11,64 @@ jobs:
     outputs:
       projects: ${{ steps.set-matrix.outputs.projects }}
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v4
       with:
         fetch-depth: 0
+        token: ${{ secrets.WORKFLOW_PAT }}
+
+    - name: Sync Release Dropdown
+      run: |
+        python3 -c '
+        import re
+
+        # 1. Read SLNX and extract projects
+        with open("tdns-app-plugins.slnx", "r") as f:
+            slnx = f.read()
+        projects = re.findall(r"Path=\"([^/]+)/", slnx)
+
+        # 2. Read current release.yaml
+        with open(".github/workflows/release.yaml", "r") as f:
+            yaml = f.read()
+
+        # 3. Generate the new YAML options block
+        new_block = "          # --- AUTOGEN-PLUGINS-START ---\n"
+        for p in projects:
+            new_block += f"          - {p}\n"
+        new_block += "          # --- AUTOGEN-PLUGINS-END ---"
+
+        # 4. Safely replace the block between the markers
+        yaml = re.sub(
+            r"          # --- AUTOGEN-PLUGINS-START ---.* # --- AUTOGEN-PLUGINS-END ---",
+            new_block,
+            yaml,
+            flags=re.DOTALL
+        )
+
+        # 5. Save the updated file
+        with open(".github/workflows/release.yaml", "w") as f:
+            f.write(yaml)
+        '
+
+        # 6. Commit and Push if changes were made
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add .github/workflows/release.yaml
+
+        if git diff --staged --quiet; then
+          echo "Release dropdown is already up to date."
+        else
+          git commit -m "chore: Sync release.yaml dropdown with slnx [skip ci]"
+          git push
+        fi
 
     - name: Detect Changed Projects
       id: set-matrix
       run: |
-        # Parse the .slnx file to find all project directory names
-        # Extracts everything inside Path="..." up to the first slash
         PROJECT_DIRS=$(grep -oP 'Path="\K[^/]+(?=/)' tdns-app-plugins.slnx)
-
         PROJECTS_JSON="[]"
 
         for PROJECT in $PROJECT_DIRS; do
           CHANGED=false
-          # If manual dispatch or no before SHA (first commit), mark all as changed
           if [ "${{ github.event_name }}" == "workflow_dispatch" ] || [ -z "${{ github.event.before }}" ]; then
             CHANGED=true
           elif git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep -q "^$PROJECT/"; then
@@ -34,12 +76,10 @@ jobs:
           fi
 
           if [ "$CHANGED" = true ]; then
-            # Safely push the project into the JSON array using jq
             PROJECTS_JSON=$(echo "$PROJECTS_JSON" | jq -c --arg p "$PROJECT" '. + [$p]')
           fi
         done
 
-        # Fallback: If no specific project changed (e.g., a global repo edit), build all projects
         if [ "$PROJECTS_JSON" == "[]" ]; then
           for PROJECT in $PROJECT_DIRS; do
             PROJECTS_JSON=$(echo "$PROJECTS_JSON" | jq -c --arg p "$PROJECT" '. + [$p]')
@@ -57,20 +97,23 @@ jobs:
         project: ${{ fromJson(needs.detect-changes.outputs.projects) }}
     steps:
     - name: Checkout Repository
-      uses: actions/checkout@v7
+      uses: actions/checkout@v4
       with:
         fetch-depth: 0
 
-    - name: Determine Version
+    - name: Determine Independent Version
       id: vars
       run: |
-        LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.1.0")
-        BASE_VERSION=${LATEST_TAG#v}
+        # Find the latest tag that starts with THIS project's name
+        LATEST_TAG=$(git describe --tags --match "${{ matrix.project }}-v*" --abbrev=0 2>/dev/null || echo "${{ matrix.project }}-v0.1.0")
+
+        # Strip the "ProjectName-v" prefix to get just the numbers
+        BASE_VERSION=${LATEST_TAG#*-v}
         BUILD_NUM=$(date -u +'%y%m%d%H%M')
         FULL_VERSION="${BASE_VERSION}-b${BUILD_NUM}"
+
         echo "version=$FULL_VERSION" >> $GITHUB_OUTPUT
 
-    # --- CALL THE COMPOSITE ACTION ---
     - name: Build and Stage Plugin
       uses: ./.github/actions/build-plugin
       with:

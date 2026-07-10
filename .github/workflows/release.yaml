@@ -3,10 +3,23 @@ name: Publish Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Release Version (e.g. 1.0.0)'
+      project:
+        description: "Plugin to Release"
         required: true
-        default: '1.0.0'
+        type: choice
+        options:
+          # --- AUTOGEN-PLUGINS-START ---
+          - DnsAutoBackupApp
+          - DnsMacRecordsApp
+          # --- AUTOGEN-PLUGINS-END ---
+      bump_type:
+        description: "Version Bump Type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
@@ -17,41 +30,80 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-    - name: Configure Git User
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "github-actions[bot]@users.noreply.github.com"
+      - name: Configure Git User
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
 
-    - name: Sync & Merge to Release Branch
-      run: |
-        git fetch origin release || echo "No remote release branch found."
-        git checkout -B release origin/release || git checkout -b release
-        git merge origin/main --no-ff -m "chore: Merge main into release for v${{ github.event.inputs.version }}"
-        git push -u origin release
+      - name: Calculate Next Semantic Version
+        id: semver
+        run: |
+          PROJECT="${{ github.event.inputs.project }}"
+          BUMP="${{ github.event.inputs.bump_type }}"
 
-    # --- CALL THE COMPOSITE ACTION ---
-    - name: Build and Stage Plugin
-      uses: ./.github/actions/build-plugin
-      with:
-        project: 'DnsMacRecordsApp'
-        version: ${{ github.event.inputs.version }}
+          # Find the latest tag for THIS specific project
+          LATEST_TAG=$(git describe --tags --match "${PROJECT}-v*" --abbrev=0 2>/dev/null || echo "")
 
-    - name: Zip Artifact
-      run: |
-        cd staging
-        zip -r ../DnsMacRecordsApp-v${{ github.event.inputs.version }}.zip *
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No previous tags found for $PROJECT. Defaulting to 1.0.0 for initial release."
+            MAJOR=1
+            MINOR=0
+            PATCH=0
+          else
+            # Strip the 'ProjectName-v' prefix to isolate the 'X.Y.Z' string
+            VERSION=${LATEST_TAG#*-v}
 
-    - name: Publish GitHub Release
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        gh release create DnsMacRecordsApp-v${{ github.event.inputs.version }} \
-          DnsMacRecordsApp-v${{ github.event.inputs.version }}.zip \
-          --title "DnsMacRecordsApp v${{ github.event.inputs.version }}" \
-          --generate-notes \
-          --target release
+            # Split the version by periods into an array
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+
+            # Perform the math based on the bump choice
+            if [ "$BUMP" == "major" ]; then
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+            elif [ "$BUMP" == "minor" ]; then
+              MINOR=$((MINOR + 1))
+              PATCH=0
+            else
+              PATCH=$((PATCH + 1))
+            fi
+          fi
+
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          echo "Calculated new version: $NEW_VERSION"
+          echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Sync & Merge to Release Branch
+        run: |
+          git fetch origin release || echo "No remote release branch found."
+          git checkout -B release origin/release || git checkout -b release
+          git merge origin/main --no-ff -m "chore: Release ${{ github.event.inputs.project }} v${{ steps.semver.outputs.version }}"
+          git push -u origin release
+
+      # --- CALL THE COMPOSITE ACTION ---
+      - name: Build and Stage Plugin
+        uses: ./.github/actions/build-plugin
+        with:
+          project: ${{ github.event.inputs.project }}
+          version: ${{ steps.semver.outputs.version }}
+
+      - name: Zip Artifact
+        run: |
+          cd staging
+          zip -r ../${{ github.event.inputs.project }}-v${{ steps.semver.outputs.version }}.zip *
+
+      - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Creates the isolated, prefixed tag for this specific plugin
+          gh release create ${{ github.event.inputs.project }}-v${{ steps.semver.outputs.version }} \
+            ${{ github.event.inputs.project }}-v${{ steps.semver.outputs.version }}.zip \
+            --title "${{ github.event.inputs.project }} v${{ steps.semver.outputs.version }}" \
+            --generate-notes \
+            --target release
