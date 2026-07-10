@@ -6,8 +6,55 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  detect-changes:
     runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.set-matrix.outputs.projects }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Detect Changed Projects
+      id: set-matrix
+      run: |
+        # Parse the .slnx file to find all project directory names
+        # Extracts everything inside Path="..." up to the first slash
+        PROJECT_DIRS=$(grep -oP 'Path="\K[^/]+(?=/)' tdns-app-plugins.slnx)
+
+        PROJECTS_JSON="[]"
+
+        for PROJECT in $PROJECT_DIRS; do
+          CHANGED=false
+          # If manual dispatch or no before SHA (first commit), mark all as changed
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ] || [ -z "${{ github.event.before }}" ]; then
+            CHANGED=true
+          elif git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep -q "^$PROJECT/"; then
+            CHANGED=true
+          fi
+
+          if [ "$CHANGED" = true ]; then
+            # Safely push the project into the JSON array using jq
+            PROJECTS_JSON=$(echo "$PROJECTS_JSON" | jq -c --arg p "$PROJECT" '. + [$p]')
+          fi
+        done
+
+        # Fallback: If no specific project changed (e.g., a global repo edit), build all projects
+        if [ "$PROJECTS_JSON" == "[]" ]; then
+          for PROJECT in $PROJECT_DIRS; do
+            PROJECTS_JSON=$(echo "$PROJECTS_JSON" | jq -c --arg p "$PROJECT" '. + [$p]')
+          done
+        fi
+
+        echo "Building: $PROJECTS_JSON"
+        echo "projects=$PROJECTS_JSON" >> $GITHUB_OUTPUT
+
+  build:
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        project: ${{ fromJson(needs.detect-changes.outputs.projects) }}
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v7
@@ -27,11 +74,11 @@ jobs:
     - name: Build and Stage Plugin
       uses: ./.github/actions/build-plugin
       with:
-        project: 'DnsMacRecordsApp'
+        project: ${{ matrix.project }}
         version: ${{ steps.vars.outputs.version }}
 
     - name: Upload Artifact
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v4
       with:
-        name: DnsMacRecordsApp-${{ steps.vars.outputs.version }}
+        name: ${{ matrix.project }}-${{ steps.vars.outputs.version }}
         path: staging/

@@ -25,19 +25,30 @@ runs:
       uses: actions/cache@v6
       with:
         path: lib/
-        key: technitium-dlls-${{ steps.get-digest.outputs.digest }}
+        key: technitium-dlls-${{ inputs.project }}-${{ steps.get-digest.outputs.digest }}
 
     - name: Extract DLLs from Docker
       if: steps.cache-dlls.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        echo "Cache miss! Pulling image and extracting DLLs..."
+        echo "Cache miss! Pulling image and extracting DLLs for ${{ inputs.project }}..."
         mkdir -p lib
         docker pull technitium/dns-server:latest
         docker create --name tdns technitium/dns-server:latest
-        docker cp tdns:/opt/technitium/dns/TechnitiumLibrary.Net.dll lib/
-        docker cp tdns:/opt/technitium/dns/TechnitiumLibrary.dll lib/
-        docker cp tdns:/opt/technitium/dns/DnsServerCore.ApplicationCommon.dll lib/
+
+        # Dynamically find all DLLs referenced in the csproj's lib folder
+        # Looks for: <HintPath>..\lib\FileName.dll</HintPath> (handles both Windows \ and Unix / slashes)
+        DLLS=$(grep -oP '<HintPath>\.\.[/\\]lib[/\\]\K[^<]+' ${{ inputs.project }}/${{ inputs.project }}.csproj || true)
+
+        if [ -z "$DLLS" ]; then
+          echo "No internal DLLs found in csproj HintPaths!"
+        else
+          for DLL in $DLLS; do
+            echo "Extracting $DLL from Docker..."
+            docker cp tdns:/opt/technitium/dns/$DLL lib/
+          done
+        fi
+
         docker rm tdns
 
     - name: Setup .NET 10
