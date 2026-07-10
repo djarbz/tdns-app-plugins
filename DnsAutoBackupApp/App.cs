@@ -11,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DnsServerCore.ApplicationCommon;
 
-namespace DnsBackupApp
+namespace DnsAutoBackupApp
 {
     public enum LogLevel
     {
