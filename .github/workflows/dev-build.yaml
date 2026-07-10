@@ -57,7 +57,7 @@ jobs:
         if git diff --staged --quiet; then
           echo "Release dropdown is already up to date."
         else
-          git commit -m "chore: Sync release.yaml dropdown with slnx [skip ci]"
+          git commit -m "chore(gha): Sync release.yaml dropdown with slnx [skip ci]"
           git push
         fi
 
