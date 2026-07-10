@@ -11,6 +11,7 @@ on:
           # --- AUTOGEN-PLUGINS-START ---
           - DnsAutoBackupApp
           - DnsMacRecordsApp
+          - DnsPtrManagerApp
           # --- AUTOGEN-PLUGINS-END ---
       bump_type:
         description: "Version Bump Type"
