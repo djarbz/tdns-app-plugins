@@ -10,6 +10,7 @@ on:
         options:
           # --- AUTOGEN-PLUGINS-START ---
           - DnsAutoBackupApp
+          - DnsLogViewerApp
           - DnsMacRecordsApp
           - DnsPtrManagerApp
           # --- AUTOGEN-PLUGINS-END ---
