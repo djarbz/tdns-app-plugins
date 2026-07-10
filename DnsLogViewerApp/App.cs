@@ -5,6 +5,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using DnsServerCore.ApplicationCommon;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
@@ -13,29 +14,31 @@ namespace DnsLogViewerApp
 {
     public enum LogLevel { Debug = 0, Info = 1, Notice = 2, Warn = 3, Error = 4 }
 
-    public sealed class App : IDnsApplication, IDnsAppRecordRequestHandler
+    public sealed partial class App : IDnsApplication, IDnsAppRecordRequestHandler
     {
         private IDnsServer? _dnsServer;
         private LogViewerConfig _config = new();
         private bool _disposed;
 
-        // Separate ring buffers for clean in-memory isolation
-        private readonly ConcurrentQueue<string> _dnsBuffer = new();
-        private readonly ConcurrentQueue<string> _miscBuffer = new();
+        // Dynamic concurrent map to hold unlimited isolated log category ring buffers
+        private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _buffers = new(StringComparer.OrdinalIgnoreCase);
 
         private CancellationTokenSource? _tailCts;
         private Task? _tailTask;
 
-        public string Description => "Splits and tails live DNS and Misc logs into continuous Web UI-friendly streams with automatic 2MB limit clipping guardrails.";
+        public string Description => "Splits and tails live logs dynamically (DNS, DHCP, WEB, Apps) into continuous UI-friendly streams with 2MB clipping guardrails.";
 
 #pragma warning disable CA1822 // Interface implementations cannot be made static
         public string? ApplicationRecordDataTemplate => null;
 #pragma warning restore CA1822
 
+        [GeneratedRegex(@"DNS App \[([^\]]+)\]:")]
+        private static partial Regex AppLogRegex();
+
         public Task InitializeAsync(IDnsServer dnsServer, string? config)
         {
             _dnsServer = dnsServer;
-            Log(LogLevel.Info, "Initializing Isolated Log Splitting Engine...");
+            Log(LogLevel.Info, "Initializing Dynamic Log Splitting Engine...");
 
             if (!string.IsNullOrWhiteSpace(config))
             {
@@ -70,14 +73,13 @@ namespace DnsLogViewerApp
             StreamReader? reader = null;
             DateTime currentTrackingDate = DateTime.Today;
 
-            string liveDnsPath = Path.Combine(_config.LogDirectory, "live_dns.log");
-            string liveMiscPath = Path.Combine(_config.LogDirectory, "live_misc.log");
-
-            // Clean up old instances of live files on startup to begin fresh
+            // Purge old live fragment files to prevent ghost data on restart
             try
             {
-                if (File.Exists(liveDnsPath)) File.Delete(liveDnsPath);
-                if (File.Exists(liveMiscPath)) File.Delete(liveMiscPath);
+                foreach (string file in Directory.GetFiles(_config.LogDirectory, "live_*.log"))
+                {
+                    File.Delete(file);
+                }
             }
             catch (Exception ex) { Log(LogLevel.Warn, $"Could not flush stale live logs on initialization: {ex.Message}"); }
 
@@ -120,28 +122,32 @@ namespace DnsLogViewerApp
                             fs.Seek(0, SeekOrigin.Begin);
                         }
 
-                        var batchedDns = new List<string>();
-                        var batchedMisc = new List<string>();
+                        var batchedWrites = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
                         while (await reader.ReadLineAsync(token) is { } line)
                         {
-                            if (IsDnsEvent(line))
+                            string categoryKey = RouteLogLine(line);
+
+                            var buffer = _buffers.GetOrAdd(categoryKey, _ => new ConcurrentQueue<string>());
+                            buffer.Enqueue(line);
+
+                            while (buffer.Count > _config.MaxBufferLines)
+                                buffer.TryDequeue(out _);
+
+                            if (!batchedWrites.TryGetValue(categoryKey, out var list))
                             {
-                                _dnsBuffer.Enqueue(line);
-                                while (_dnsBuffer.Count > _config.MaxBufferLines) _dnsBuffer.TryDequeue(out _);
-                                batchedDns.Add(line);
+                                list = [];
+                                batchedWrites[categoryKey] = list;
                             }
-                            else
-                            {
-                                _miscBuffer.Enqueue(line);
-                                while (_miscBuffer.Count > _config.MaxBufferLines) _miscBuffer.TryDequeue(out _);
-                                batchedMisc.Add(line);
-                            }
+                            list.Add(line);
                         }
 
-                        // Flush batched calculations to the file system sequentially via async overloads
-                        if (batchedDns.Count > 0) await ProcessFileWritesAsync(liveDnsPath, batchedDns, _dnsBuffer, token);
-                        if (batchedMisc.Count > 0) await ProcessFileWritesAsync(liveMiscPath, batchedMisc, _miscBuffer, token);
+                        // Flush dynamically built category batches to parallel disk files
+                        foreach (var kvp in batchedWrites)
+                        {
+                            string path = Path.Combine(_config.LogDirectory, $"live_{kvp.Key}.log");
+                            await ProcessFileWritesAsync(path, kvp.Value, _buffers[kvp.Key], token);
+                        }
                     }
 
                     await Task.Delay(500, token);
@@ -160,29 +166,43 @@ namespace DnsLogViewerApp
             }
         }
 
+        private static string RouteLogLine(string line)
+        {
+            if (AppLogRegex().Match(line) is { Success: true } match)
+            {
+                string cleanAppName = match.Groups[1].Value.ToLowerInvariant().Replace(" ", "-").Replace("_", "-");
+                return $"app-{cleanAppName}";
+            }
+
+            if (line.Contains("DHCP Server", StringComparison.OrdinalIgnoreCase) || line.Contains("BOOTP", StringComparison.OrdinalIgnoreCase))
+                return "dhcp";
+
+            if (line.Contains("[HTTP]", StringComparison.OrdinalIgnoreCase) || line.Contains("Web Service", StringComparison.OrdinalIgnoreCase))
+                return "web";
+
+            if (line.Contains("[UDP]", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("[TCP]", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("[DoH]", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("[DoT]", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("[DoQ]", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("QNAME:", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("DNS Server", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("zone", StringComparison.OrdinalIgnoreCase))
+                return "dns";
+
+            return "misc";
+        }
+
         private static async Task ProcessFileWritesAsync(string filePath, List<string> newLines, ConcurrentQueue<string> buffer, CancellationToken token)
         {
-            // Append incoming batch asynchronously
             await File.AppendAllLinesAsync(filePath, newLines, token);
 
             // 1.5MB hardcoded guardrail (1,572,864 bytes)
             var fileInfo = new FileInfo(filePath);
             if (fileInfo is { Exists: true, Length: > 1572864 })
             {
-                // Truncate file immediately by overwriting with current trailing memory window
                 await File.WriteAllLinesAsync(filePath, [.. buffer], token);
             }
-        }
-
-        private static bool IsDnsEvent(string line)
-        {
-            // Identify standard query logging protocols or query indicators
-            return line.Contains("[UDP]", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("[TCP]", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("[DoH]", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("[DoT]", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("[DoQ]", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("QNAME:", StringComparison.OrdinalIgnoreCase);
         }
 
         // --- UPGRADED DNS TERMINAL SELECTOR COMMANDS ---
@@ -200,51 +220,45 @@ namespace DnsLogViewerApp
             int requestedLines = 10;
             string targetQueueSelector = "combined";
 
-            // Syntax logic evaluator: e.g., "dns", "misc", "lines50.dns", "lines20.misc"
             if (prefix.Contains('.'))
             {
                 var cmdParts = prefix.Split('.');
+                if (cmdParts[0].StartsWith("lines") && int.TryParse(cmdParts[0][5..], out int parsed))
+                    requestedLines = parsed;
                 targetQueueSelector = cmdParts[1];
-                if (cmdParts[0].StartsWith("lines"))
-                {
-                    _ = int.TryParse(cmdParts[0][5..], out requestedLines);
-                }
             }
             else
             {
-                if (prefix.StartsWith("lines"))
+                if (prefix.StartsWith("lines") && int.TryParse(prefix[5..], out int parsed))
                 {
-                    if (int.TryParse(prefix[5..], out requestedLines)) targetQueueSelector = "combined";
+                    requestedLines = parsed;
                 }
-                else if (prefix == "dns") { targetQueueSelector = "dns"; }
-                else if (prefix == "misc") { targetQueueSelector = "misc"; }
-                else if (prefix == "errors") { targetQueueSelector = "errors"; }
+                else if (prefix != "tail")
+                {
+                    targetQueueSelector = prefix;
+                }
             }
 
-            // Build out array selection profiles
             string[] logsSnapshot;
-            if (targetQueueSelector == "dns")
+            if (targetQueueSelector == "combined")
             {
-                logsSnapshot = [.. _dnsBuffer];
-            }
-            else if (targetQueueSelector == "misc")
-            {
-                logsSnapshot = [.. _miscBuffer];
+                logsSnapshot = [.. _buffers.Values.SelectMany(q => q).OrderBy(l => l)];
             }
             else if (targetQueueSelector == "errors")
             {
-                logsSnapshot = [.. _dnsBuffer.Concat(_miscBuffer)
+                logsSnapshot = [.. _buffers.Values.SelectMany(q => q)
                     .Where(line => line.Contains("[WARN]", StringComparison.OrdinalIgnoreCase) ||
                                    line.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) ||
                                    line.Contains("exception", StringComparison.OrdinalIgnoreCase))
                     .OrderBy(line => line)];
             }
+            else if (_buffers.TryGetValue(targetQueueSelector, out var queue))
+            {
+                logsSnapshot = [.. queue];
+            }
             else
             {
-                // Default fallback: interleaved unified time sort
-                logsSnapshot = _dnsServer != null
-                    ? [.. _dnsBuffer.Concat(_miscBuffer).OrderBy(l => l)]
-                    : [.. _dnsBuffer.Concat(_miscBuffer)];
+                logsSnapshot = [];
             }
 
             var finalLines = logsSnapshot.Skip(Math.Max(0, logsSnapshot.Length - requestedLines)).ToList();
