@@ -5,9 +5,12 @@
     "Cronitor",
     "Datagram",
     "Healthchecks",
+    "nslookup",
     "NXDOMAIN",
     "ptrs",
     "qname",
+    "slnx",
+    "tdns",
     "Technitium"
   ]
 }

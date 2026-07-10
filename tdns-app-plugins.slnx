@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="DnsAutoBackupApp/DnsAutoBackupApp.csproj" />
+  <Project Path="DnsLogViewerApp/DnsLogViewerApp.csproj" />
   <Project Path="DnsMacRecordsApp/DnsMacRecordsApp.csproj" />
   <Project Path="DnsPtrManagerApp/DnsPtrManagerApp.csproj" />
 </Solution>

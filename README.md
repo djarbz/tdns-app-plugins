@@ -16,13 +16,16 @@ This repository uses a modern, lightweight Visual Studio Solution layout (`tdns-
 
 ## Available Plugins
 
-### 1. [DNS MAC Records App](./DnsMacRecordsApp/README.md)
-Provides automated synchronization, mapping DHCP leases directly to physical forward DNS zones (`A`/`AAAA`) and corresponding pointer zones. Additionally, it exposes an ultra-fast, in-memory DNS Request Interceptor allowing users to query live network states, text lease tables, or custom JSON Line arrays directly via client-side utilities like `nslookup` or `dig`.
-
-### 2. [DNS Auto Backup App](./DnsAutoBackupApp/README.md)
+### 1. [Automated Config Backup](./DnsAutoBackupApp/README.md)
 An enterprise-grade backup daemon that uses an event-driven scheduler to track custom cron expressions. It securely streams configuration files, application metrics, and active zones into local zip archives, applying a cascading mark-and-sweep retention filter modeled after Proxmox Backup Server (PBS).
 
-### 3. [DNS PTR Manager App](./DnsPtrManagerApp/README.md)
+### 2. [Live Log Splitter & Viewer](./DnsLogViewerApp/README.md)
+Bypasses the 2MB Technitium Web UI file viewing limit by tailing the active daily log. It seamlessly isolates DNS query noise from vital system events (DHCP, APP, WEB), piping them into distinct `live_dns.log` and `live_misc.log` files with a 1.5MB auto-truncation guardrail. It also exposes a remote **DNS Terminal**, allowing administrators to fetch live logs dynamically using standard `dig` or `nslookup` commands.
+
+### 3. [Automated MAC Records](./DnsMacRecordsApp/README.md)
+Provides automated synchronization, mapping DHCP leases directly to physical forward DNS zones (`A`/`AAAA`) and corresponding pointer zones. Additionally, it exposes an ultra-fast, in-memory DNS Request Interceptor allowing users to query live network states, text lease tables, or custom JSON Line arrays directly via client-side utilities like `nslookup` or `dig`.
+
+### 4. [Automated PTR Manager](./DnsPtrManagerApp/README.md)
 A dedicated reverse DNS lifecycle optimizer. It maps existing forward records to matching reverse records, monitors active DHCP scopes to dynamically stand up missing structural `.arpa` zones, relocates misplaced root-level records, and continuously sweeps out dead pointer entries when forward mappings expire.
 
 ---
