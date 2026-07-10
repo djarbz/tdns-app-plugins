@@ -23,10 +23,6 @@
       <HintPath>..\lib\TechnitiumLibrary.Net.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="TechnitiumLibrary">
-      <HintPath>..\lib\TechnitiumLibrary.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
     <Reference Include="DnsServerCore.ApplicationCommon">
       <HintPath>..\lib\DnsServerCore.ApplicationCommon.dll</HintPath>
       <Private>false</Private>
